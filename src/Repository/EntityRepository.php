@@ -58,6 +58,60 @@ abstract class EntityRepository
     /** @var list<array{name: string, args: array<mixed>}> Pending named scopes for the next query. */
     private array $pendingScopes = [];
 
+    /** @var array<class-string, EntityRepository<object>> */
+    private static array $repositories = [];
+
+    /**
+     * @param EntityRepository<object> $repo
+     */
+    public static function registerRepository(EntityRepository $repo): void
+    {
+        if (isset($repo->entityClass)) {
+            self::$repositories[$repo->entityClass] = $repo;
+        }
+    }
+
+    /**
+     * @return EntityRepository<object>|null
+     */
+    public static function getRepositoryForEntity(
+        string $entityClass,
+        ConnectionManagerInterface $manager
+    ): ?EntityRepository {
+        if (isset(self::$repositories[$entityClass])) {
+            return self::$repositories[$entityClass];
+        }
+
+        // Fallback: try to instantiate by convention
+        $conventions = [
+            $entityClass . 'Repository',
+            $entityClass . 'Repo',
+            str_replace('\\Entity\\', '\\Repository\\', $entityClass) . 'Repository',
+            str_replace('\\Entity\\', '\\Repository\\', $entityClass) . 'Repo',
+        ];
+
+        foreach ($conventions as $className) {
+            if (class_exists($className)) {
+                try {
+                    $repo = new $className($manager);
+                    if ($repo instanceof EntityRepository) {
+                        self::registerRepository($repo);
+                        return $repo;
+                    }
+                } catch (\Throwable) {
+                    // ignore
+                }
+            }
+        }
+
+        return null;
+    }
+
+    public static function clearRepositories(): void
+    {
+        self::$repositories = [];
+    }
+
     public function __construct(
         private readonly ConnectionManagerInterface $manager,
         ?string $connectionName = null,
@@ -66,6 +120,20 @@ abstract class EntityRepository
         $this->identityMap    = new IdentityMap();
         $this->unitOfWork     = new UnitOfWork($this->manager, $this->identityMap, $this->hydrator);
         $this->relationLoader = new RelationLoader($this->manager, $this->hydrator, $this->identityMap);
+        self::registerRepository($this);
+    }
+
+    private function eagerLoadOne(?object $entity): ?object
+    {
+        if ($entity !== null && $this->eagerRelations !== []) {
+            $this->relationLoader->eagerLoad(
+                [$entity],
+                $this->eagerRelations,
+                $this->entityClass,
+                $this->table,
+            );
+        }
+        return $entity;
     }
 
     // ── Query Builder Access ────────────────────────────────────
@@ -165,7 +233,7 @@ abstract class EntityRepository
     {
         // Check identity map first
         if ($this->identityMap->has($this->entityClass, $id)) {
-            return $this->identityMap->get($this->entityClass, $id);
+            return $this->eagerLoadOne($this->identityMap->get($this->entityClass, $id));
         }
 
         $row = $this->query()->where($this->primaryKey, '=', $id)->first();
@@ -174,7 +242,7 @@ abstract class EntityRepository
             return null;
         }
 
-        return $this->hydrateAndTrack($row);
+        return $this->eagerLoadOne($this->hydrateAndTrack($row));
     }
 
     /**
@@ -236,6 +304,15 @@ abstract class EntityRepository
             }
         }
 
+        if ($this->eagerRelations !== [] && $result !== []) {
+            $this->relationLoader->eagerLoad(
+                $result,
+                $this->eagerRelations,
+                $this->entityClass,
+                $this->table,
+            );
+        }
+
         return $result;
     }
 
@@ -267,10 +344,10 @@ abstract class EntityRepository
         // Check identity map
         $pk = $this->primaryKey;
         if (isset($row[$pk]) && $this->identityMap->has($this->entityClass, $row[$pk])) {
-            return $this->identityMap->get($this->entityClass, $row[$pk]);
+            return $this->eagerLoadOne($this->identityMap->get($this->entityClass, $row[$pk]));
         }
 
-        return $this->hydrateAndTrack($row);
+        return $this->eagerLoadOne($this->hydrateAndTrack($row));
     }
 
     /**

@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Tests\Unit\Query;
+namespace Tests\MLQuery\Unit\Query;
 
 use MonkeysLegion\Query\Attributes\Scope;
 use MonkeysLegion\Query\Enums\WhereBoolean;
@@ -17,8 +17,8 @@ use MonkeysLegion\Entity\Attributes\ManyToOne;
 use MonkeysLegion\Entity\Attributes\OneToMany;
 use PDO;
 use PHPUnit\Framework\TestCase;
-use Tests\Support\TestConnection;
-use Tests\Support\TestConnectionManager;
+use Tests\MLQuery\Support\TestConnection;
+use Tests\MLQuery\Support\TestConnectionManager;
 
 /**
  * Tests for Phase 5A-5C features:

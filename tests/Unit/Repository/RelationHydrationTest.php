@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Tests\Unit\Repository;
+namespace Tests\MLQuery\Unit\Repository;
 
 use MonkeysLegion\Entity\Attributes\Entity;
 use MonkeysLegion\Entity\Attributes\Field;
@@ -15,10 +15,11 @@ use MonkeysLegion\Query\Repository\EntityHydrator;
 use MonkeysLegion\Query\Repository\EntityRepository;
 use MonkeysLegion\Query\Repository\IdentityMap;
 use MonkeysLegion\Query\Repository\RelationLoader;
+use MonkeysLegion\Query\Repository\SoftDeletes;
 use PDO;
 use PHPUnit\Framework\TestCase;
-use Tests\Support\TestConnection;
-use Tests\Support\TestConnectionManager;
+use Tests\MLQuery\Support\TestConnection;
+use Tests\MLQuery\Support\TestConnectionManager;
 
 // ── Fixtures ──────────────────────────────────────────────────────────────────
 
@@ -152,6 +153,49 @@ class RlProfileRepo extends EntityRepository
     protected string $entityClass = RlProfile::class;
 }
 
+// Scoped / SoftDelete test classes
+#[Entity(table: 'rl_scoped_authors')]
+class RlScopedAuthor
+{
+    #[Field(type: 'integer')]
+    public int $id;
+
+    #[Field(type: 'string')]
+    public string $name;
+
+    #[Field(type: 'string')]
+    public ?string $deleted_at = null;
+}
+
+#[Entity(table: 'rl_scoped_posts')]
+class RlScopedPost
+{
+    #[Field(type: 'integer')]
+    public int $id;
+
+    #[Field(type: 'string')]
+    public string $title;
+
+    #[Field(type: 'integer')]
+    public int $author_id;
+
+    #[ManyToOne(targetEntity: RlScopedAuthor::class)]
+    public RlScopedAuthor|int $author;
+}
+
+class RlScopedAuthorRepo extends EntityRepository
+{
+    use SoftDeletes;
+    protected string $table = 'rl_scoped_authors';
+    protected string $entityClass = RlScopedAuthor::class;
+}
+
+class RlScopedPostRepo extends EntityRepository
+{
+    protected string $table = 'rl_scoped_posts';
+    protected string $entityClass = RlScopedPost::class;
+}
+
 // ── Test ──────────────────────────────────────────────────────────────────────
 
 /**
@@ -188,6 +232,8 @@ final class RelationHydrationTest extends TestCase
             CREATE TABLE rl_tags      (id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT NOT NULL, post_id INTEGER);
             CREATE TABLE rl_categories(id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL);
             CREATE TABLE rl_categories_rl_posts (rl_category_id INTEGER, rl_post_id INTEGER);
+            CREATE TABLE rl_scoped_authors (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, deleted_at TEXT DEFAULT NULL);
+            CREATE TABLE rl_scoped_posts (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, author_id INTEGER);
         ');
 
         // Countries
@@ -213,6 +259,13 @@ final class RelationHydrationTest extends TestCase
 
         // Tags
         $this->pdo->exec("INSERT INTO rl_tags (label, post_id) VALUES ('php',    1)"); // id=1
+        
+        // Scoped / Soft delete data
+        $this->pdo->exec("INSERT INTO rl_scoped_authors (name, deleted_at) VALUES ('Active Author', NULL)"); // id=1
+        $this->pdo->exec("INSERT INTO rl_scoped_authors (name, deleted_at) VALUES ('Soft Deleted Author', '2026-07-27 12:00:00')"); // id=2
+
+        $this->pdo->exec("INSERT INTO rl_scoped_posts (title, author_id) VALUES ('Post 1', 1)"); // id=1
+        $this->pdo->exec("INSERT INTO rl_scoped_posts (title, author_id) VALUES ('Post 2', 2)"); // id=2
         $this->pdo->exec("INSERT INTO rl_tags (label, post_id) VALUES ('orm',    1)"); // id=2
         $this->pdo->exec("INSERT INTO rl_tags (label, post_id) VALUES ('berlin', 3)"); // id=3
 
@@ -650,5 +703,83 @@ final class RelationHydrationTest extends TestCase
         self::assertNotNull($orphan);
         $ref = new \ReflectionProperty(RlPost::class, 'city');
         self::assertFalse($ref->isInitialized($orphan), 'NULL FK: city must stay uninitialized');
+    }
+
+    // ── 13. Single-entity finders eager load (Bug 1) ─────────────────────────
+
+    public function testSingleEntityFindersTriggerEagerLoading(): void
+    {
+        $repo = new RlPostRepo($this->manager);
+
+        // Test find()
+        $post = $repo->with(['city'])->find(1);
+        self::assertNotNull($post);
+        self::assertTrue((new \ReflectionProperty(RlPost::class, 'city'))->isInitialized($post));
+        self::assertSame('Paris', $post->city->name);
+
+        // Test findOneBy()
+        $post2 = $repo->with(['city'])->findOneBy(['id' => 3]);
+        self::assertNotNull($post2);
+        self::assertTrue((new \ReflectionProperty(RlPost::class, 'city'))->isInitialized($post2));
+        self::assertSame('Berlin', $post2->city->name);
+
+        // Test findByIds()
+        $posts = $repo->with(['city'])->findByIds([1, 3]);
+        self::assertCount(2, $posts);
+        foreach ($posts as $p) {
+            self::assertTrue((new \ReflectionProperty(RlPost::class, 'city'))->isInitialized($p));
+            self::assertNotEmpty($p->city->name);
+        }
+    }
+
+    // ── 14. Inverse OneToOne eager loading (Bug 2) ───────────────────────────
+
+    public function testEagerLoadInverseOneToOneFullyPopulatesRelation(): void
+    {
+        $repo = new RlUserRepo($this->manager);
+
+        /** @var list<RlUser> $users */
+        $users = $repo->with(['profile'])->findAll();
+
+        self::assertCount(2, $users);
+
+        $byId = [];
+        foreach ($users as $u) {
+            $byId[$u->id] = $u;
+        }
+
+        self::assertNotNull($byId[1]->profile);
+        self::assertSame('Alice bio', $byId[1]->profile->bio);
+
+        self::assertNotNull($byId[2]->profile);
+        self::assertSame('Bob bio', $byId[2]->profile->bio);
+    }
+
+    // ── 15. Eager loading applies global scopes (Bug 3) ──────────────────────
+
+    public function testEagerLoadingAppliesGlobalScopes(): void
+    {
+        $postRepo = new RlScopedPostRepo($this->manager);
+        // Instantiate target repo to register it in registry
+        $authorRepo = new RlScopedAuthorRepo($this->manager);
+
+        /** @var list<RlScopedPost> $posts */
+        $posts = $postRepo->with(['author'])->findAll();
+
+        self::assertCount(2, $posts);
+
+        // Post 1's author is active
+        self::assertInstanceOf(RlScopedAuthor::class, $posts[0]->author);
+        self::assertSame('Active Author', $posts[0]->author->name);
+
+        // Post 2's author is soft-deleted, so it should NOT be loaded
+        $author = $posts[1]->author;
+        if ($author instanceof RlScopedAuthor) {
+            self::assertFalse(
+                (new \ReflectionProperty(RlScopedAuthor::class, 'name'))->isInitialized($author)
+            );
+        } else {
+            self::assertNotInstanceOf(RlScopedAuthor::class, $author);
+        }
     }
 }

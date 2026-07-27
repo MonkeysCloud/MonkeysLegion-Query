@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Tests\Performance;
+namespace Tests\MLQuery\Performance;
 
 use MonkeysLegion\Entity\Attributes\Entity;
 use MonkeysLegion\Entity\Attributes\Field;
@@ -18,8 +18,8 @@ use MonkeysLegion\Query\Repository\IdentityMap;
 use MonkeysLegion\Query\Repository\RelationLoader;
 use PDO;
 use PHPUnit\Framework\TestCase;
-use Tests\Support\TestConnection;
-use Tests\Support\TestConnectionManager;
+use Tests\MLQuery\Support\TestConnection;
+use Tests\MLQuery\Support\TestConnectionManager;
 
 /**
  * Performance benchmark tests — validates the architectural performance

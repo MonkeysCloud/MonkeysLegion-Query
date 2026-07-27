@@ -13,8 +13,8 @@ use MonkeysLegion\Database\Enums\DatabaseDriver;
 use MonkeysLegion\Query\Query\QueryBuilder;
 use MonkeysLegion\Query\Repository\EntityHydrator;
 use MonkeysLegion\Entity\Attributes\Field;
-use Tests\Support\TestConnection;
-use Tests\Support\TestConnectionManager;
+use Tests\MLQuery\Support\TestConnection;
+use Tests\MLQuery\Support\TestConnectionManager;
 
 // Setup in-memory SQLite
 $pdo = new \PDO('sqlite::memory:');

@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Tests\Unit\Query;
+namespace Tests\MLQuery\Unit\Query;
 
 use MonkeysLegion\Database\Types\DatabaseDriver;
 use MonkeysLegion\Query\Attributes\Scope;
@@ -25,8 +25,8 @@ use MonkeysLegion\Query\Repository\EntityRepository;
 use MonkeysLegion\Entity\Attributes\Field;
 use PDO;
 use PHPUnit\Framework\TestCase;
-use Tests\Support\TestConnection;
-use Tests\Support\TestConnectionManager;
+use Tests\MLQuery\Support\TestConnection;
+use Tests\MLQuery\Support\TestConnectionManager;
 
 /**
  * Additional tests for the latest pulled changes covering:

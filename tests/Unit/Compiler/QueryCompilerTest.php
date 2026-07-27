@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Tests\Unit\Compiler;
+namespace Tests\MLQuery\Unit\Compiler;
 
 use MonkeysLegion\Query\Clause\GroupByClause;
 use MonkeysLegion\Query\Clause\HavingClause;

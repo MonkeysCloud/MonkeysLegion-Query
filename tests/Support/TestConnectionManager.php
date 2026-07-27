@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Tests\Support;
+namespace Tests\MLQuery\Support;
 
 use MonkeysLegion\Database\Contracts\ConnectionInterface;
 use MonkeysLegion\Database\Contracts\ConnectionManagerInterface;

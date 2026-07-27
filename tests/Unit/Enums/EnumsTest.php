@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Tests\Unit\Enums;
+namespace Tests\MLQuery\Unit\Enums;
 
 use MonkeysLegion\Query\Enums\JoinType;
 use MonkeysLegion\Query\Enums\Operator;

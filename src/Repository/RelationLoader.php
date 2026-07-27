@@ -79,10 +79,13 @@ final class RelationLoader
             }
 
             $relatedEntities = match ($meta->relationType) {
-                'ManyToOne', 'OneToOne' => $this->loadBelongsTo($entities, $meta),
-                'OneToMany'             => $this->loadHasMany($entities, $meta),
-                'ManyToMany'            => $this->loadManyToMany($entities, $meta),
-                default                 => [],
+                'ManyToOne' => $this->loadBelongsTo($entities, $meta),
+                'OneToOne'  => ($meta->mappedBy !== null)
+                    ? $this->loadHasOne($entities, $meta)
+                    : $this->loadBelongsTo($entities, $meta),
+                'OneToMany' => $this->loadHasMany($entities, $meta),
+                'ManyToMany'=> $this->loadManyToMany($entities, $meta),
+                default     => [],
             };
 
             // Recurse for nested relations (e.g., 'items.product')
@@ -161,14 +164,13 @@ final class RelationLoader
 
         $targetTable = $this->resolveTable($meta->targetEntity);
         $fkColumn = $meta->foreignKey;
+        $targetRepo = EntityRepository::getRepositoryForEntity($meta->targetEntity, $this->manager);
 
         // Query children: WHERE fk_column IN (parent_ids)
         $allChildren = [];
         foreach (array_chunk($parentIds, self::BATCH_SIZE) as $batch) {
-            $rows = (new QueryBuilder($this->manager))
-                ->from($targetTable)
-                ->whereIn($fkColumn, $batch)
-                ->get();
+            $qb = $targetRepo ? $targetRepo->query() : (new QueryBuilder($this->manager))->from($targetTable);
+            $rows = $qb->whereIn($fkColumn, $batch)->get();
 
             foreach ($rows as $row) {
                 $child = $this->hydrateAndTrack($meta->targetEntity, $row);
@@ -191,6 +193,54 @@ final class RelationLoader
         foreach ($entities as $entity) {
             $id = $this->hydrator->getEntityId($entity);
             $ref->setValue($entity, $grouped[$id] ?? []);
+        }
+
+        return $allChildren;
+    }
+
+    /**
+     * OneToOne (inverse side): load a single child by parent ID on the FK column.
+     *
+     * @return list<object>
+     */
+    private function loadHasOne(array $entities, RelationMetadata $meta): array
+    {
+        $parentIds = $this->collectIds($entities);
+        if ($parentIds === []) {
+            return [];
+        }
+
+        $targetTable = $this->resolveTable($meta->targetEntity);
+        $fkColumn = $meta->foreignKey;
+        $targetRepo = EntityRepository::getRepositoryForEntity($meta->targetEntity, $this->manager);
+
+        // Query children: WHERE fk_column IN (parent_ids)
+        $allChildren = [];
+        foreach (array_chunk($parentIds, self::BATCH_SIZE) as $batch) {
+            $qb = $targetRepo ? $targetRepo->query() : (new QueryBuilder($this->manager))->from($targetTable);
+            $rows = $qb->whereIn($fkColumn, $batch)->get();
+
+            foreach ($rows as $row) {
+                $child = $this->hydrateAndTrack($meta->targetEntity, $row);
+                $allChildren[] = $child;
+            }
+        }
+
+        // Group children by parent FK (since it's OneToOne, it should be a single child)
+        $grouped = [];
+        foreach ($allChildren as $child) {
+            $fkValue = $this->hydrator->getPropertyValue($child, $this->fkPropertyName($meta));
+            if ($fkValue !== null) {
+                $key = is_object($fkValue) ? $this->hydrator->getEntityId($fkValue) : $fkValue;
+                $grouped[$key] = $child;
+            }
+        }
+
+        // Assign to parents
+        $ref = new \ReflectionProperty($entities[0]::class, $meta->propertyName);
+        foreach ($entities as $entity) {
+            $id = $this->hydrator->getEntityId($entity);
+            $ref->setValue($entity, $grouped[$id] ?? null);
         }
 
         return $allChildren;
@@ -281,12 +331,12 @@ final class RelationLoader
             }
         }
 
+        $targetRepo = EntityRepository::getRepositoryForEntity($class, $this->manager);
+
         // Fetch missing in batches
         foreach (array_chunk($missing, self::BATCH_SIZE) as $batch) {
-            $rows = (new QueryBuilder($this->manager))
-                ->from($table)
-                ->whereIn($column, array_values($batch))
-                ->get();
+            $qb = $targetRepo ? $targetRepo->query() : (new QueryBuilder($this->manager))->from($table);
+            $rows = $qb->whereIn($column, array_values($batch))->get();
 
             foreach ($rows as $row) {
                 $entity = $this->hydrateAndTrack($class, $row);
@@ -357,7 +407,9 @@ final class RelationLoader
                     propertyName: $propName,
                     relationType: 'OneToOne',
                     targetEntity: $o2o->targetEntity,
-                    foreignKey: $this->toSnakeCase($propName) . '_id',
+                    foreignKey: $o2o->mappedBy !== null
+                        ? $this->toSnakeCase($o2o->mappedBy) . '_id'
+                        : $this->toSnakeCase($propName) . '_id',
                     mappedBy: $o2o->mappedBy,
                 );
                 continue;

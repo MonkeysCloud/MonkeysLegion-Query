@@ -2,14 +2,14 @@
 
 declare(strict_types=1);
 
-namespace Tests\Unit\Query;
+namespace Tests\MLQuery\Unit\Query;
 
 use MonkeysLegion\Query\Query\QueryBuilder;
 use PDO;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
-use Tests\Support\TestConnection;
-use Tests\Support\TestConnectionManager;
+use Tests\MLQuery\Support\TestConnection;
+use Tests\MLQuery\Support\TestConnectionManager;
 
 #[CoversClass(QueryBuilder::class)]
 final class QueryBuilderTest extends TestCase

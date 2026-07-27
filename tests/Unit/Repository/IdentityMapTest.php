@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Tests\Unit\Repository;
+namespace Tests\MLQuery\Unit\Repository;
 
 use MonkeysLegion\Query\Repository\IdentityMap;
 use PHPUnit\Framework\Attributes\CoversClass;

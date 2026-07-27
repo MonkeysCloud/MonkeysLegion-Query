@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Tests\Unit\Repository;
+namespace Tests\MLQuery\Unit\Repository;
 
 use MonkeysLegion\Entity\Attributes\Field;
 use MonkeysLegion\Query\Query\QueryBuilder;
@@ -11,8 +11,8 @@ use MonkeysLegion\Query\Repository\EntityRepository;
 use PDO;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
-use Tests\Support\TestConnection;
-use Tests\Support\TestConnectionManager;
+use Tests\MLQuery\Support\TestConnection;
+use Tests\MLQuery\Support\TestConnectionManager;
 
 // ── Test Entity ──────────────────────────────────────────────────
 

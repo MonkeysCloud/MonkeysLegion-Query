@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Tests\Unit\Query;
+namespace Tests\MLQuery\Unit\Query;
 
 use MonkeysLegion\Database\Enums\DatabaseDriver;
 use MonkeysLegion\Entity\Attributes\Entity;
@@ -19,8 +19,8 @@ use MonkeysLegion\Query\Repository\EntityHydrator;
 use MonkeysLegion\Query\Repository\EntityRepository;
 use MonkeysLegion\Query\Repository\SoftDeletes;
 use PHPUnit\Framework\TestCase;
-use Tests\Support\TestConnection;
-use Tests\Support\TestConnectionManager;
+use Tests\MLQuery\Support\TestConnection;
+use Tests\MLQuery\Support\TestConnectionManager;
 
 /**
  * Phase 6: API Completeness Tests

@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Tests\Unit\Query;
+namespace Tests\MLQuery\Unit\Query;
 
 use MonkeysLegion\Database\Types\DatabaseDriver;
 use MonkeysLegion\Query\Attributes\Scope;
