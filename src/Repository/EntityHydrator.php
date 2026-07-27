@@ -71,13 +71,19 @@ final class EntityHydrator
                     // Entity has a companion _id property — set it directly.
                     $fkReflProp = $ref->getProperty($fkProp);
                     $fkReflProp->setValue($entity, $value !== null ? (int) $value : null);
-                } elseif ($value !== null) {
-                    // No companion _id property. First try to assign the scalar value directly
-                    // to the relation property (handles union types like PerfPost::$user).
+                }
+
+                // In both branches we must also populate the relation property itself
+                // so that RelationLoader::loadBelongsTo() can read the FK back via
+                // getPropertyValue($entity, $relationPropName) and batch-load the full
+                // related entity. Without this the relation stays uninitialized and
+                // ->with() silently no-ops (the bug reported in issue.md).
+                if ($value !== null) {
                     try {
+                        // Union-typed props (Post|int $user) accept the raw int.
                         $mapping['prop']->setValue($entity, (int) $value);
                     } catch (\TypeError) {
-                        // The property does not accept integer directly. Create a stub entity.
+                        // Strictly-typed prop (User $author): create an id-only stub.
                         $targetClass = null;
                         $m2oAttrs = $mapping['prop']->getAttributes(ManyToOne::class);
                         if ($m2oAttrs) {
@@ -98,7 +104,7 @@ final class EntityHydrator
                                 }
                                 $mapping['prop']->setValue($entity, $stub);
                             } catch (\Throwable) {
-                                // If stub creation fails, skip silently
+                                // stub creation failed – skip silently
                             }
                         }
                     }

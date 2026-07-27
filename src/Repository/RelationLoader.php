@@ -114,8 +114,11 @@ final class RelationLoader
         $fkValues = [];
         foreach ($entities as $entity) {
             $fk = $this->hydrator->getPropertyValue($entity, $meta->propertyName);
-            if ($fk !== null && !is_object($fk)) {
-                $fkValues[$fk] = true;
+            if ($fk !== null) {
+                $id = is_object($fk) ? $this->hydrator->getEntityId($fk) : $fk;
+                if ($id !== null) {
+                    $fkValues[$id] = true;
+                }
             }
         }
 
@@ -133,8 +136,11 @@ final class RelationLoader
         $ref = new \ReflectionProperty($entities[0]::class, $meta->propertyName);
         foreach ($entities as $entity) {
             $fk = $this->hydrator->getPropertyValue($entity, $meta->propertyName);
-            if ($fk !== null && isset($relatedMap[$fk])) {
-                $ref->setValue($entity, $relatedMap[$fk]);
+            if ($fk !== null) {
+                $id = is_object($fk) ? $this->hydrator->getEntityId($fk) : $fk;
+                if ($id !== null && isset($relatedMap[$id])) {
+                    $ref->setValue($entity, $relatedMap[$id]);
+                }
             }
         }
 
