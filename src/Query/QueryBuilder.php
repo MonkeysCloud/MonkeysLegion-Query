@@ -817,6 +817,94 @@ final class QueryBuilder
         return $this;
     }
 
+    /**
+     * Cache query results for a given TTL (convenience alias for cache()).
+     *
+     * @param int         $ttl  Time-to-live in seconds.
+     * @param string|null $key  Optional cache key (auto-generated if null).
+     */
+    public function remember(int $ttl, ?string $key = null): self
+    {
+        return $this->cache($ttl, $key);
+    }
+
+    /**
+     * Cache query results indefinitely (PSR-16 TTL of 0 = forever).
+     *
+     * @param string|null $key  Optional cache key (auto-generated if null).
+     */
+    public function rememberForever(?string $key = null): self
+    {
+        $this->resultCacheTtl = 0; // PSR-16: 0 means "forever"
+        $this->resultCacheKey = $key;
+        return $this;
+    }
+
+    // ── Relationship Queries ───────────────────────────────────
+
+    /**
+     * Add a "where exists" clause for a relationship.
+     *
+     * Usage:
+     *   $query->whereHas('posts', fn($q) => $q->where('published', true))
+     *
+     * @param string   $relation   Relation name (used as table name).
+     * @param \Closure $callback   Optional query constraints on the subquery.
+     * @param bool     $negate     Whether to use NOT EXISTS instead of EXISTS.
+     */
+    public function whereHas(string $relation, ?\Closure $callback = null, bool $negate = false): self
+    {
+        // Build a subquery: SELECT 1 FROM {relation} WHERE {relation}.entity_id = {current_table}.id [AND ...]
+        $subQuery = new self($this->manager, $this->resolvedName);
+        $subQuery->select(['1'])->from($relation);
+
+        // Link the subquery to the parent via foreign key
+        $parentTable = $this->fromTable !== '' ? $this->fromTable : 'entities';
+        $subQuery->whereRaw("{$relation}.entity_id = {$parentTable}.id");
+
+        // Apply user constraints
+        if ($callback !== null) {
+            $callback($subQuery);
+        }
+
+        // Compile the subquery to get SQL + bindings
+        $compiled = $subQuery->compile();
+        $sql = $compiled['sql'];
+        $bindings = $compiled['bindings'];
+
+        $existsSql = ($negate ? 'NOT EXISTS' : 'EXISTS') . " ({$sql})";
+        $this->whereRaw($existsSql, $bindings);
+
+        return $this;
+    }
+
+    /**
+     * Add a "where not exists" clause for a relationship (inverse of whereHas).
+     *
+     * @param string   $relation
+     * @param \Closure $callback
+     */
+    public function whereDoesntHave(string $relation, ?\Closure $callback = null): self
+    {
+        return $this->whereHas($relation, $callback, true);
+    }
+
+    /**
+     * Alias for whereHas without a callback.
+     */
+    public function has(string $relation): self
+    {
+        return $this->whereHas($relation);
+    }
+
+    /**
+     * Alias for whereDoesntHave without a callback.
+     */
+    public function doesntHave(string $relation): self
+    {
+        return $this->whereDoesntHave($relation);
+    }
+
     // ── Compilation ─────────────────────────────────────────────
 
     /**

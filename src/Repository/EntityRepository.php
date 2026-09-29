@@ -183,6 +183,44 @@ abstract class EntityRepository
         return $clone;
     }
 
+    /**
+     * Eager-load relations onto an already-fetched entity (or list).
+     *
+     * Usage:
+     *   $user = $users->find(1);
+     *   $users->load($user, ['posts', 'comments']);
+     *
+     * @param object|list<object> $entities  A single entity or a list.
+     * @param list<string>        $relations Relations to load.
+     * @return object|list<object> The same entity/list (for chaining).
+     */
+    public function load(object|array $entities, array $relations): object|array
+    {
+        if (is_array($entities)) {
+            foreach ($entities as $entity) {
+                $this->eagerLoadOneWithRelations($entity, $relations);
+            }
+            return $entities;
+        }
+
+        $this->eagerLoadOneWithRelations($entities, $relations);
+        return $entities;
+    }
+
+    /**
+     * Eager-load specific relations onto a single entity.
+     *
+     * @param object       $entity
+     * @param list<string> $relations
+     */
+    private function eagerLoadOneWithRelations(object $entity, array $relations): void
+    {
+        $original = $this->eagerRelations;
+        $this->eagerRelations = $relations;
+        $this->eagerLoadOne($entity);
+        $this->eagerRelations = $original;
+    }
+
     // ── Scope Bypass ────────────────────────────────────────────
 
     /**
