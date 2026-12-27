@@ -210,7 +210,6 @@ class RlScopedPostRepo extends EntityRepository
 final class RelationHydrationTest extends TestCase
 {
     private PDO $pdo;
-    private TestConnection $conn;
     private TestConnectionManager $manager;
     private EntityHydrator $hydrator;
 
@@ -231,7 +230,7 @@ final class RelationHydrationTest extends TestCase
             CREATE TABLE rl_posts     (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, city_id INTEGER, author_id INTEGER);
             CREATE TABLE rl_tags      (id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT NOT NULL, post_id INTEGER);
             CREATE TABLE rl_categories(id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL);
-            CREATE TABLE rl_categories_rl_posts (rl_category_id INTEGER, rl_post_id INTEGER);
+            CREATE TABLE rl_category_rl_post (rl_category_id INTEGER, rl_post_id INTEGER);
             CREATE TABLE rl_scoped_authors (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, deleted_at TEXT DEFAULT NULL);
             CREATE TABLE rl_scoped_posts (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, author_id INTEGER);
         ');
@@ -274,13 +273,211 @@ final class RelationHydrationTest extends TestCase
         $this->pdo->exec("INSERT INTO rl_categories (slug) VALUES ('travel')");  // id=2
 
         // Pivot
-        $this->pdo->exec("INSERT INTO rl_categories_rl_posts (rl_category_id, rl_post_id) VALUES (1, 1)");
-        $this->pdo->exec("INSERT INTO rl_categories_rl_posts (rl_category_id, rl_post_id) VALUES (2, 1)");
-        $this->pdo->exec("INSERT INTO rl_categories_rl_posts (rl_category_id, rl_post_id) VALUES (1, 3)");
+        $this->pdo->exec("INSERT INTO rl_category_rl_post (rl_category_id, rl_post_id) VALUES (1, 1)");
+        $this->pdo->exec("INSERT INTO rl_category_rl_post (rl_category_id, rl_post_id) VALUES (2, 1)");
+        $this->pdo->exec("INSERT INTO rl_category_rl_post (rl_category_id, rl_post_id) VALUES (1, 3)");
 
-        $this->conn = new TestConnection($this->pdo);
-        $this->manager = new TestConnectionManager($this->conn);
+        $this->manager = new TestConnectionManager(new TestConnection($this->pdo));
         $this->hydrator = new EntityHydrator();
+    }
+
+    protected function tearDown(): void
+    {
+        EntityRepository::clearRepositories();
+    }
+
+    public function testLoadMissingBatchesUnloadedParentsAndPreservesLoadedCollections(): void
+    {
+        $repo = new RlPostRepo($this->manager);
+        $first = $repo->with(['tags'])->findOrFail(1);
+        $first->tags = []; // A local change to a relation already loaded by the clone.
+        $posts = [1 => $first, 2 => $repo->findOrFail(2), 3 => $repo->findOrFail(3)];
+        $reads = $this->manager->reads;
+
+        self::assertSame($posts, $repo->loadMissing($posts, ['tags', 'unknown']));
+        self::assertSame(1, $this->manager->reads - $reads, 'Both missing collections use one read');
+        self::assertSame([], $first->tags, 'Do not overwrite an already loaded collection');
+        self::assertSame([], $posts[2]->tags);
+        self::assertSame('berlin', $posts[3]->tags[0]->label);
+
+        $reads = $this->manager->reads;
+        $repo->loadMissing($posts, ['tags']);
+        self::assertSame($reads, $this->manager->reads, 'An empty result is still loaded');
+
+        $repo->load($first, ['tags']);
+        self::assertCount(2, $first->tags, 'Explicit load still reloads the relation');
+        $reads = $this->manager->reads;
+        self::assertSame($first, $repo->loadMissing($first, ['tags']));
+        self::assertSame($reads, $this->manager->reads, 'Explicit load also records load state');
+    }
+
+    public function testRefreshInvalidatesOnlyTheRefreshedObjectsRelations(): void
+    {
+        $repo = new RlPostRepo($this->manager);
+        $eager = $repo->with(['tags', 'city']);
+        $post = $eager->findOrFail(1);
+        $other = $eager->findOrFail(3);
+        self::assertCount(2, $post->tags);
+        self::assertSame('Paris', $post->city->name);
+        $other->tags = []; // Must not be overwritten when loading missing relations.
+
+        $this->pdo->exec("INSERT INTO rl_cities (id, name, country_id) VALUES (3, 'Lyon', 1)");
+        $this->pdo->exec('UPDATE rl_posts SET city_id = 3 WHERE id = 1');
+        self::assertSame($post, $repo->refresh($post));
+        self::assertSame([], $post->tags);
+
+        $reads = $this->manager->reads;
+        $eager->loadMissing([$post, $other], ['tags', 'city']);
+        self::assertSame(2, $this->manager->reads - $reads);
+        self::assertCount(2, $post->tags);
+        self::assertSame('Lyon', $post->city->name);
+        self::assertSame([], $other->tags);
+
+        $reads = $this->manager->reads;
+        $repo->loadMissing([$post, $other], ['tags', 'city']);
+        self::assertSame($reads, $this->manager->reads);
+    }
+
+    public function testLoadMissingBatchesNestedRelationsAcrossLoadedAndUnloadedAncestors(): void
+    {
+        $repo = new RlPostRepo($this->manager);
+        $first = $repo->with(['city'])->findOrFail(1);
+        $paris = $first->city;
+        $paris->name = 'Local name';
+        $posts = [$first, $repo->findOrFail(2), $repo->findOrFail(3), $first];
+        $reads = $this->manager->reads;
+
+        $repo->loadMissing($posts, ['city.country', 'city', 'city.country']);
+
+        self::assertSame(2, $this->manager->reads - $reads, 'One city read and one country read');
+        self::assertSame($paris, $first->city);
+        self::assertSame($paris, $posts[1]->city, 'Reuse the identity map for the same FK');
+        self::assertSame('Local name', $paris->name);
+        self::assertSame('France', $paris->country->name);
+        self::assertSame('Germany', $posts[2]->city->country->name);
+
+        $reads = $this->manager->reads;
+        $repo->loadMissing($posts, ['city.country']);
+        self::assertSame($reads, $this->manager->reads);
+    }
+
+    public function testLoadMissingFollowsLoadedCollectionsThroughMultipleNestedLevels(): void
+    {
+        $repo = new RlPostRepo($this->manager);
+        $post = $repo->with(['tags'])->findOrFail(1);
+        $tags = $post->tags;
+        self::assertSame(1, $tags[0]->post, 'A scalar FK is not loaded');
+        $reads = $this->manager->reads;
+
+        $repo->loadMissing($post, ['tags.post.city.country', 'tags.post.tags', 'tags.post.city']);
+
+        self::assertSame(2, $this->manager->reads - $reads, 'Only city and country are queried');
+        self::assertSame($tags, $post->tags);
+        foreach ($tags as $tag) {
+            self::assertSame($post, $tag->post);
+            self::assertSame('France', $tag->post->city->country->name);
+        }
+    }
+
+    public function testLoadMissingPreservesOwningOneToOneAndTracksNullInverseResult(): void
+    {
+        $this->pdo->exec('DELETE FROM rl_profiles WHERE id = 2');
+        $profiles = new RlProfileRepo($this->manager);
+        $profile = $profiles->findOrFail(1);
+        $profiles->loadMissing($profile, ['user.profile']);
+        self::assertSame('Alice', $profile->user->name);
+        self::assertSame($profile, $profile->user->profile);
+
+        $users = new RlUserRepo($this->manager);
+        $bob = $users->findOrFail(2);
+        $reads = $this->manager->reads;
+        $users->loadMissing($bob, ['profile.user']);
+        $users->loadMissing($bob, ['profile.user']);
+        self::assertSame(1, $this->manager->reads - $reads);
+        self::assertNull($bob->profile);
+    }
+
+    public function testLoadMissingDoesNotRetryAScopedOutTarget(): void
+    {
+        $repo = new RlScopedPostRepo($this->manager);
+        new RlScopedAuthorRepo($this->manager);
+        $posts = $repo->findAll();
+        $reads = $this->manager->reads;
+
+        $repo->loadMissing($posts, ['author']);
+        $repo->loadMissing($posts, ['author']);
+
+        self::assertSame(1, $this->manager->reads - $reads);
+        self::assertSame('Active Author', $posts[0]->author->name);
+        self::assertSame(2, $posts[1]->author, 'A scoped-out FK keeps its original representation');
+    }
+
+    public function testLoadMissingTracksEmptyManyToManyLookup(): void
+    {
+        $repo = new class ($this->manager) extends EntityRepository {
+            protected string $table = 'rl_categories';
+            protected string $entityClass = RlCategory::class;
+        };
+        $this->pdo->exec('DELETE FROM rl_category_rl_post WHERE rl_category_id = 2');
+        $categories = $repo->findAll();
+        $reads = $this->manager->reads;
+        $repo->loadMissing($categories, ['posts']);
+        self::assertSame(2, $this->manager->reads - $reads, 'One pivot read and one target read');
+        self::assertCount(2, $categories[0]->posts);
+        self::assertSame([], $categories[1]->posts);
+
+        $repo->clear();
+        $reads = $this->manager->reads;
+        $repo->loadMissing($categories[1], ['posts']);
+        $repo->loadMissing($categories[1], ['posts']);
+        self::assertSame(1, $this->manager->reads - $reads, 'After clear, recheck the empty pivot only once');
+    }
+
+    public function testLoadMissingTracksObjectsRatherThanRowIds(): void
+    {
+        $repo = new RlPostRepo($this->manager);
+        $loaded = $repo->with(['tags'])->findOrFail(1);
+        $detached = $this->hydrator->hydrate(RlPost::class, ['id' => 1, 'city_id' => 1]);
+        $loaded->tags = [];
+        $reads = $this->manager->reads;
+
+        $repo->loadMissing([$loaded, $detached], ['tags']);
+
+        self::assertSame(1, $this->manager->reads - $reads);
+        self::assertSame([], $loaded->tags);
+        self::assertCount(2, $detached->tags);
+    }
+
+    public function testLoadMissingCanRetryAfterAQueryFails(): void
+    {
+        $repo = new RlPostRepo($this->manager);
+        $post = $repo->findOrFail(1);
+        $this->pdo->exec('ALTER TABLE rl_tags RENAME TO temporarily_missing_tags');
+
+        try {
+            $repo->loadMissing($post, ['tags']);
+            self::fail('Expected the missing relation table to fail the lookup');
+        } catch (\PDOException) {
+            self::assertSame([], $post->tags);
+        }
+
+        $this->pdo->exec('ALTER TABLE temporarily_missing_tags RENAME TO rl_tags');
+        $repo->loadMissing($post, ['tags']);
+        self::assertCount(2, $post->tags);
+    }
+
+    public function testLoadMissingWithEmptyInputOrNullForeignKeyDoesNotQuery(): void
+    {
+        $repo = new RlPostRepo($this->manager);
+        $this->pdo->exec("INSERT INTO rl_posts (id, title) VALUES (4, 'Orphan')");
+        $post = $repo->findOrFail(4);
+        $reads = $this->manager->reads;
+
+        self::assertSame([], $repo->loadMissing([], ['city']));
+        self::assertSame($post, $repo->loadMissing($post, []));
+        self::assertSame($post, $repo->loadMissing($post, ['city.country']));
+        self::assertFalse((new \ReflectionProperty(RlPost::class, 'city'))->isInitialized($post));
+        self::assertSame($reads, $this->manager->reads);
     }
 
     // ── 1. Raw hydration – branch B: no companion _id ─────────────────────────
@@ -443,13 +640,11 @@ final class RelationHydrationTest extends TestCase
 
     public function testEagerLoadManyToOneIssuedInOneExtraQuery(): void
     {
-        $this->conn->resetQueryCount();
-
         $repo = new RlCityRepo($this->manager);
         $repo->with(['country'])->findAll();
 
         // Expect exactly 2 queries: one for cities, one batch for countries
-        self::assertLessThanOrEqual(2, $this->conn->queryCount, 'ManyToOne eager-load must not N+1');
+        self::assertSame(2, $this->manager->reads, 'ManyToOne eager-load must not N+1');
     }
 
     // ── 5. OneToMany eager-load ───────────────────────────────────────────────
@@ -613,6 +808,7 @@ final class RelationHydrationTest extends TestCase
                 "Stub city must not have \$name set without eager-load"
             );
         }
+        self::assertSame(1, $this->manager->reads, 'Reading relation properties does not query');
     }
 
     // ── 10. Multiple relations in one ->with() call ───────────────────────────

@@ -153,6 +153,39 @@ $page = $repo->cursorPaginate(cursor: null, perPage: 25);
 // $page = ['data' => [...], 'nextCursor' => 26, 'hasMore' => true]
 ```
 
+### Loading relations
+
+```php
+$posts = $postsRepo->with(['author'])->findAll();
+$postsRepo->loadMissing($posts, ['author.profile', 'comments.author']);
+```
+
+`with()` requests eager loading on a finder. `load()` explicitly loads or reloads
+relations on existing entities. `loadMissing()` accepts one entity or an array
+of entities of the repository's mapped class, batches unloaded relations, and
+returns the original object or array (same keys and object instances). It walks
+already-loaded parents to load missing descendants, without reloading the parents.
+Unknown relation names are ignored, as with `with()` and `load()`.
+
+Load state is tracked per entity object by the repository and shared by its
+clones. The loader records empty collections, null results, and foreign keys
+whose targets were not found (including targets filtered by repository scopes).
+A repeat `loadMissing()` on those relations does not query again. Default
+property values, manually assigned values, scalar foreign keys and ID-only stubs
+are not evidence of a previous load. Use `load()` to explicitly rerun a relation
+lookup after changes, subject to the existing identity map. `refresh()` forgets
+relation load state for the refreshed object, so `loadMissing()` can reload its
+relations. `clear()` resets both the identity map and all relation load state.
+Separate repository instances do
+not share load state. `loadMissing()` uses the same relation mappings and query
+strategies as `with()` and `load()`; it does not change their defaults.
+
+**Phase 3 F1 scope:** Reading a relation property never implicitly queries the
+database through Query. Entities use ordinary properties and the hydrator may
+leave a scalar foreign key, an ID-only stub, or an uninitialized property until
+an explicit load. There is no ORM property-read interception point, so this
+change does not add a strict lazy-loading switch, proxies, or new entity hooks.
+
 ### Common Table Expressions
 
 ```php

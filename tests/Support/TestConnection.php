@@ -93,7 +93,12 @@ final class TestConnection implements ConnectionInterface
         return $this->pdoInstance->inTransaction();
     }
 
-    public function transaction(callable $callback, ?IsolationLevel $isolation = null): mixed
+    public function transactionDepth(): int
+    {
+        return $this->inTransaction() ? 1 : 0;
+    }
+
+    public function transaction(callable $callback, ?IsolationLevel $isolation = null, int $attempts = 1): mixed
     {
         $this->beginTransaction($isolation);
         try {

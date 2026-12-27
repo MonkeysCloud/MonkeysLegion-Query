@@ -15,6 +15,9 @@ use MonkeysLegion\Database\Support\ConnectionPoolStats;
  */
 final class TestConnectionManager implements ConnectionManagerInterface
 {
+    // QueryBuilder executes prepared statements on PDO directly, not via ConnectionInterface::query().
+    public int $reads = 0;
+
     public function __construct(
         private readonly ConnectionInterface $connection,
         private readonly string $defaultName = 'default',
@@ -28,6 +31,7 @@ final class TestConnectionManager implements ConnectionManagerInterface
 
     public function read(?string $name = null): ConnectionInterface
     {
+        $this->reads++;
         return $this->connection;
     }
 
