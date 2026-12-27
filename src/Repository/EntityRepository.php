@@ -208,6 +208,26 @@ abstract class EntityRepository
     }
 
     /**
+     * Batch-load relations not already loaded by this repository or one of its clones.
+     * Loaded ancestors are preserved while missing dot-notation descendants are loaded.
+     *
+     * @template TInput of object|array<array-key, object>
+     * @param TInput       $entities  A single entity or an array.
+     * @param list<string> $relations Relation names, optionally dot-separated.
+     * @return TInput The original entity or list.
+     */
+    public function loadMissing(object|array $entities, array $relations): object|array
+    {
+        $this->relationLoader->loadMissing(
+            is_array($entities) ? array_values($entities) : [$entities],
+            $relations,
+            $this->entityClass,
+        );
+
+        return $entities;
+    }
+
+    /**
      * Eager-load specific relations onto a single entity.
      *
      * @param object       $entity
@@ -838,12 +858,13 @@ abstract class EntityRepository
     // ── Identity Map Access ─────────────────────────────────────
 
     /**
-     * Clear the identity map and unit of work (fresh state).
+     * Clear the identity map, unit of work, and relation load state.
      */
     public function clear(): void
     {
         $this->identityMap->clear();
         $this->unitOfWork->clear();
+        $this->relationLoader->clearLoadedRelations();
     }
 
     /**

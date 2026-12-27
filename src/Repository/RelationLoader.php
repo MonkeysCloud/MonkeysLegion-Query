@@ -12,6 +12,8 @@ use MonkeysLegion\Entity\Attributes\OneToMany;
 use MonkeysLegion\Entity\Attributes\OneToOne;
 use MonkeysLegion\Query\Query\QueryBuilder;
 use ReflectionClass;
+use ReflectionProperty;
+use WeakMap;
 
 /**
  * MonkeysLegion Framework — Query Package
@@ -23,7 +25,7 @@ use ReflectionClass;
  *   OneToMany             → batch by parent IDs on the foreign key column
  *   ManyToMany            → batch via pivot table + parent IDs
  *
- * No proxy objects, no lazy loading — only explicit `->with()`.
+ * No proxy objects or implicit lazy loading; relations are loaded explicitly.
  * This keeps query count **predictable** and eliminates hidden N+1.
  *
  * Performance:
@@ -42,11 +44,25 @@ final class RelationLoader
     /** @var array<string, list<RelationMetadata>> class → relation metadata */
     private static array $metadataCache = [];
 
+    /**
+     * Loaded edges by parent object, not by database ID. False denotes a lookup
+     * with no related value to traverse (e.g. an owning FK with no matching row).
+     *
+     * @var WeakMap<object, array<string, bool>>
+     */
+    private WeakMap $loadedRelations;
+
     public function __construct(
         private readonly ConnectionManagerInterface $manager,
         private readonly EntityHydrator $hydrator,
         private readonly IdentityMap $identityMap,
     ) {
+        $this->clearLoadedRelations();
+    }
+
+    public function clearLoadedRelations(): void
+    {
+        $this->loadedRelations = new WeakMap();
     }
 
     /**
@@ -63,12 +79,29 @@ final class RelationLoader
         string $entityClass,
         string $table,
     ): void {
-        if ($entities === [] || $relations === []) {
+        $this->loadRelations($entities, $this->parseRelations($relations), $entityClass, onlyMissing: false);
+    }
+
+    /**
+     * @param list<object> $entities
+     * @param list<string> $relations
+     * @param class-string $entityClass
+     */
+    public function loadMissing(array $entities, array $relations, string $entityClass): void
+    {
+        $this->loadRelations($entities, $this->parseRelations($relations), $entityClass, onlyMissing: true);
+    }
+
+    /**
+     * @param list<object> $entities
+     * @param array<string, array<string, mixed>> $plan
+     * @param class-string $entityClass
+     */
+    private function loadRelations(array $entities, array $plan, string $entityClass, bool $onlyMissing): void
+    {
+        if ($entities === [] || $plan === []) {
             return;
         }
-
-        // Parse dot-notation into a load plan: ['user' => [], 'items' => ['product' => []]]
-        $plan = $this->parseRelations($relations);
 
         $allMeta = $this->getRelationMetadata($entityClass);
 
@@ -78,30 +111,49 @@ final class RelationLoader
                 continue;
             }
 
-            $relatedEntities = match ($meta->relationType) {
-                'ManyToOne' => $this->loadBelongsTo($entities, $meta),
-                'OneToOne'  => ($meta->mappedBy !== null)
-                    ? $this->loadHasOne($entities, $meta)
-                    : $this->loadBelongsTo($entities, $meta),
-                'OneToMany' => $this->loadHasMany($entities, $meta),
-                'ManyToMany'=> $this->loadManyToMany($entities, $meta),
-                default     => [],
-            };
+            $parents = $entities;
+            $relatedEntities = [];
+            if ($onlyMissing) {
+                $parents = [];
+                foreach ($entities as $entity) {
+                    $state = $this->loadedRelations[$entity][$relationName] ?? null;
+                    if ($state === null) {
+                        $parents[spl_object_id($entity)] = $entity;
+                    } elseif ($state && $nested !== []) {
+                        $value = $this->hydrator->getPropertyValue($entity, $relationName);
+                        foreach (is_array($value) ? $value : [$value] as $related) {
+                            if ($related instanceof $meta->targetEntity) {
+                                $relatedEntities[spl_object_id($related)] = $related;
+                            }
+                        }
+                    }
+                }
+                $parents = array_values($parents);
+            }
 
-            // Recurse for nested relations (e.g., 'items.product')
+            if ($parents !== []) {
+                $loaded = match ($meta->relationType) {
+                    'ManyToOne' => $this->loadBelongsTo($parents, $meta),
+                    'OneToOne'  => ($meta->mappedBy !== null)
+                        ? $this->loadHasOne($parents, $meta)
+                        : $this->loadBelongsTo($parents, $meta),
+                    'OneToMany' => $this->loadHasMany($parents, $meta),
+                    'ManyToMany'=> $this->loadManyToMany($parents, $meta),
+                    default     => [],
+                };
+                $relatedEntities = $relatedEntities === [] ? $loaded : array_merge($relatedEntities, $loaded);
+            }
+
             if ($nested !== [] && $relatedEntities !== []) {
-                $nestedRelations = array_keys($nested);
-                // Determine target table from #[Entity] or fallback to snake_case
-                $targetTable = $this->resolveTable($meta->targetEntity);
-
-                $this->eagerLoad(
-                    $relatedEntities,
-                    $nestedRelations,
-                    $meta->targetEntity,
-                    $targetTable,
-                );
+                $this->loadRelations(array_values($relatedEntities), $nested, $meta->targetEntity, $onlyMissing);
             }
         }
+    }
+
+    private function markLoaded(object $entity, RelationMetadata $meta, bool $hasValue = true): void
+    {
+        $this->loadedRelations[$entity] ??= [];
+        $this->loadedRelations[$entity][$meta->propertyName] = $hasValue;
     }
 
     // ── Loading Strategies ──────────────────────────────────────
@@ -126,6 +178,9 @@ final class RelationLoader
         }
 
         if ($fkValues === []) {
+            foreach ($entities as $entity) {
+                $this->markLoaded($entity, $meta, hasValue: false);
+            }
             return [];
         }
 
@@ -136,15 +191,15 @@ final class RelationLoader
         $relatedMap = $this->batchLoad($meta->targetEntity, $targetTable, 'id', $ids);
 
         // Assign related entities back to parents
-        $ref = new \ReflectionProperty($entities[0]::class, $meta->propertyName);
+        $ref = new ReflectionProperty($entities[0]::class, $meta->propertyName);
         foreach ($entities as $entity) {
             $fk = $this->hydrator->getPropertyValue($entity, $meta->propertyName);
-            if ($fk !== null) {
-                $id = is_object($fk) ? $this->hydrator->getEntityId($fk) : $fk;
-                if ($id !== null && isset($relatedMap[$id])) {
-                    $ref->setValue($entity, $relatedMap[$id]);
-                }
+            $id = is_object($fk) ? $this->hydrator->getEntityId($fk) : $fk;
+            $related = $id !== null ? ($relatedMap[$id] ?? null) : null;
+            if ($related !== null) {
+                $ref->setValue($entity, $related);
             }
+            $this->markLoaded($entity, $meta, $related !== null);
         }
 
         return array_values($relatedMap);
@@ -189,10 +244,13 @@ final class RelationLoader
         }
 
         // Assign to parents
-        $ref = new \ReflectionProperty($entities[0]::class, $meta->propertyName);
+        $ref = new ReflectionProperty($entities[0]::class, $meta->propertyName);
         foreach ($entities as $entity) {
             $id = $this->hydrator->getEntityId($entity);
             $ref->setValue($entity, $grouped[$id] ?? []);
+            if ($id !== null) {
+                $this->markLoaded($entity, $meta);
+            }
         }
 
         return $allChildren;
@@ -237,10 +295,13 @@ final class RelationLoader
         }
 
         // Assign to parents
-        $ref = new \ReflectionProperty($entities[0]::class, $meta->propertyName);
+        $ref = new ReflectionProperty($entities[0]::class, $meta->propertyName);
         foreach ($entities as $entity) {
             $id = $this->hydrator->getEntityId($entity);
             $ref->setValue($entity, $grouped[$id] ?? null);
+            if ($id !== null) {
+                $this->markLoaded($entity, $meta);
+            }
         }
 
         return $allChildren;
@@ -281,6 +342,11 @@ final class RelationLoader
         }
 
         if ($pivotRows === []) {
+            foreach ($entities as $entity) {
+                if ($this->hydrator->getEntityId($entity) !== null) {
+                    $this->markLoaded($entity, $meta);
+                }
+            }
             return [];
         }
 
@@ -301,10 +367,13 @@ final class RelationLoader
         }
 
         // Assign to parents
-        $ref = new \ReflectionProperty($entities[0]::class, $meta->propertyName);
+        $ref = new ReflectionProperty($entities[0]::class, $meta->propertyName);
         foreach ($entities as $entity) {
             $id = $this->hydrator->getEntityId($entity);
             $ref->setValue($entity, $grouped[$id] ?? []);
+            if ($id !== null) {
+                $this->markLoaded($entity, $meta);
+            }
         }
 
         return array_values($relatedMap);
