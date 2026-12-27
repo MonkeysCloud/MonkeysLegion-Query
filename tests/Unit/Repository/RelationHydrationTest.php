@@ -311,6 +311,33 @@ final class RelationHydrationTest extends TestCase
         self::assertSame($reads, $this->manager->reads, 'Explicit load also records load state');
     }
 
+    public function testRefreshInvalidatesOnlyTheRefreshedObjectsRelations(): void
+    {
+        $repo = new RlPostRepo($this->manager);
+        $eager = $repo->with(['tags', 'city']);
+        $post = $eager->findOrFail(1);
+        $other = $eager->findOrFail(3);
+        self::assertCount(2, $post->tags);
+        self::assertSame('Paris', $post->city->name);
+        $other->tags = []; // Must not be overwritten when loading missing relations.
+
+        $this->pdo->exec("INSERT INTO rl_cities (id, name, country_id) VALUES (3, 'Lyon', 1)");
+        $this->pdo->exec('UPDATE rl_posts SET city_id = 3 WHERE id = 1');
+        self::assertSame($post, $repo->refresh($post));
+        self::assertSame([], $post->tags);
+
+        $reads = $this->manager->reads;
+        $eager->loadMissing([$post, $other], ['tags', 'city']);
+        self::assertSame(2, $this->manager->reads - $reads);
+        self::assertCount(2, $post->tags);
+        self::assertSame('Lyon', $post->city->name);
+        self::assertSame([], $other->tags);
+
+        $reads = $this->manager->reads;
+        $repo->loadMissing([$post, $other], ['tags', 'city']);
+        self::assertSame($reads, $this->manager->reads);
+    }
+
     public function testLoadMissingBatchesNestedRelationsAcrossLoadedAndUnloadedAncestors(): void
     {
         $repo = new RlPostRepo($this->manager);

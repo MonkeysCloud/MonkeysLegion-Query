@@ -702,7 +702,7 @@ abstract class EntityRepository
     }
 
     /**
-     * Reload an entity from the database, refreshing the identity map entry.
+     * Reload an entity from the database, refreshing its identity map entry and invalidating its relation load state.
      *
      * @param TEntity $entity
      *
@@ -729,6 +729,9 @@ abstract class EntityRepository
 
         // Re-hydrate into the existing instance
         $fresh = $this->hydrator->hydrate($this->entityClass, $row);
+
+        // Fresh values can replace loaded relations with defaults or foreign keys.
+        $this->relationLoader->forgetLoadedRelations($entity);
 
         // Copy fresh values onto the tracked instance via reflection
         $ref = new \ReflectionClass($entity);

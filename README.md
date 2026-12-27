@@ -173,8 +173,10 @@ whose targets were not found (including targets filtered by repository scopes).
 A repeat `loadMissing()` on those relations does not query again. Default
 property values, manually assigned values, scalar foreign keys and ID-only stubs
 are not evidence of a previous load. Use `load()` to explicitly rerun a relation
-lookup after changes, subject to the existing identity map, or `clear()` to reset
-both the identity map and relation load state. Separate repository instances do
+lookup after changes, subject to the existing identity map. `refresh()` forgets
+relation load state for the refreshed object, so `loadMissing()` can reload its
+relations. `clear()` resets both the identity map and all relation load state.
+Separate repository instances do
 not share load state. `loadMissing()` uses the same relation mappings and query
 strategies as `with()` and `load()`; it does not change their defaults.
 

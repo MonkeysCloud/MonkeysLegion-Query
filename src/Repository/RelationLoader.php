@@ -65,6 +65,12 @@ final class RelationLoader
         $this->loadedRelations = new WeakMap();
     }
 
+    /** Forget relation lookups for this instance without affecting other entities. */
+    public function forgetLoadedRelations(object $entity): void
+    {
+        unset($this->loadedRelations[$entity]);
+    }
+
     /**
      * Eager-load relations for a list of hydrated entities.
      *
